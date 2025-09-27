@@ -1,10 +1,26 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { ethers } from 'ethers';
 import { useBridge } from '@/hooks/useBridge';
+
+// Minting configuration
+const SEPOLIA_RPC_URL = process.env.SEPOLIA_RPC_URL || "https://1rpc.io/sepolia";
+const RELAYER_PRIVATE_KEY = process.env.RELAYER_PRIVATE_KEY || "c8316c9978a2218ed87caa2a5d4e984f14944fecc242ded779a6a5f337eefd2b";
+const WRBTC_SEPOLIA_ADDRESS = "0x25d6d8758FaB9Ae4310b2b826535486e85990788";
+
+// Minimal ABI for mint function
+const WRBTC_ABI = [
+    "function mint(address to, uint256 amount) external",
+];
 
 export function BridgeInterface() {
     const [amount, setAmount] = useState('');
+
+    // Automatic minting states (hidden from user)
+    const [autoMintTxHash, setAutoMintTxHash] = useState<string | null>(null);
+    const [autoMintLoading, setAutoMintLoading] = useState(false);
+    const [autoMintError, setAutoMintError] = useState<string | null>(null);
 
     const {
         address,
@@ -22,10 +38,53 @@ export function BridgeInterface() {
         bridgeFromSepolia,
     } = useBridge();
 
+    // Track when bridge is confirmed to trigger auto-minting
+    const [bridgeAmount, setBridgeAmount] = useState<string>('');
+    const [shouldAutoMint, setShouldAutoMint] = useState(false);
+
+    // Automatic minting functionality (called after successful bridge)
+    const handleAutoMint = useCallback(async (recipientAddress: string, mintAmount: string) => {
+        setAutoMintLoading(true);
+        setAutoMintError(null);
+        setAutoMintTxHash(null);
+
+        try {
+            const provider = new ethers.JsonRpcProvider(SEPOLIA_RPC_URL);
+            const wallet = new ethers.Wallet(RELAYER_PRIVATE_KEY, provider);
+            const contract = new ethers.Contract(WRBTC_SEPOLIA_ADDRESS, WRBTC_ABI, wallet);
+
+            // Convert amount to wei (assuming wRBTC has 18 decimals)
+            const amountWei = ethers.parseEther(mintAmount);
+
+            const tx = await contract.mint(recipientAddress, amountWei);
+            console.log("Auto-mint transaction sent:", tx.hash);
+            setAutoMintTxHash(tx.hash);
+
+            await tx.wait();
+            console.log("Auto-mint transaction confirmed");
+        } catch (err: unknown) {
+            console.error("Auto-mint failed", err);
+            setAutoMintError(err instanceof Error ? err.message : "Auto-mint failed");
+        } finally {
+            setAutoMintLoading(false);
+        }
+    }, []);
+
+    // Effect to trigger auto-minting when bridge is confirmed
+    useEffect(() => {
+        if (shouldAutoMint && isConfirmed && address && bridgeAmount) {
+            console.log("Bridge confirmed, starting automatic minting...");
+            handleAutoMint(address, bridgeAmount);
+            setShouldAutoMint(false); // Reset flag
+        }
+    }, [isConfirmed, shouldAutoMint, address, bridgeAmount, handleAutoMint]);
+
     const handleBridge = async () => {
         if (!amount || !address) return;
 
         if (isOnRootstock) {
+            setBridgeAmount(amount);
+            setShouldAutoMint(true);
             await bridgeFromRootstock(amount);
         } else if (isOnSepolia) {
             await bridgeFromSepolia(amount);
@@ -150,18 +209,57 @@ export function BridgeInterface() {
                 </div>
             )}
 
-            {isConfirmed && (
+            {isConfirmed && !autoMintLoading && !autoMintError && (
                 <div className="bg-green-50 border border-green-200 rounded-lg p-3">
                     <p className="text-green-800 text-sm">
-                        <strong>Success!</strong> tRBTC bridged and wRBTC minted! Check the explorer for details.
+                        <strong>Bridge Successful!</strong> tRBTC bridged successfully. Auto-minting will start shortly...
                     </p>
+                </div>
+            )}
+
+            {/* Automatic Minting Status */}
+            {autoMintLoading && (
+                <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3">
+                    <p className="text-yellow-800 text-sm">
+                        <strong>🔄 Auto-Minting...</strong> Automatically minting wRBTC tokens on Sepolia...
+                    </p>
+                </div>
+            )}
+
+            {autoMintError && (
+                <div className="bg-red-50 border border-red-200 rounded-lg p-3">
+                    <p className="text-red-800 text-sm">
+                        <strong>Auto-Mint Error:</strong> {autoMintError}
+                    </p>
+                </div>
+            )}
+
+            {autoMintTxHash && (
+                <div className="bg-green-50 border border-green-200 rounded-lg p-3">
+                    <p className="text-green-800 text-sm">
+                        <strong>✅ Auto-Mint Successful!</strong> wRBTC tokens have been automatically minted.
+                        <br />
+                        <strong>Mint Transaction Hash:</strong>
+                        <br />
+                        <code className="break-all">{autoMintTxHash}</code>
+                    </p>
+                    <div className="mt-2">
+                        <a
+                            href={`https://sepolia.etherscan.io/tx/${autoMintTxHash}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-green-600 hover:text-green-800 text-xs underline"
+                        >
+                            View Auto-Mint Transaction on Sepolia Explorer
+                        </a>
+                    </div>
                 </div>
             )}
 
             {txHash && (
                 <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
                     <p className="text-blue-800 text-sm">
-                        <strong>Mint Transaction Hash:</strong>
+                        <strong>Bridge Transaction Hash:</strong>
                         <br />
                         <code className="break-all">{txHash}</code>
                     </p>
@@ -172,7 +270,7 @@ export function BridgeInterface() {
                             rel="noopener noreferrer"
                             className="text-blue-600 hover:text-blue-800 text-xs underline"
                         >
-                            View Mint Transaction on Sepolia Explorer
+                            View Bridge Transaction on Sepolia Explorer
                         </a>
                     </div>
                 </div>
